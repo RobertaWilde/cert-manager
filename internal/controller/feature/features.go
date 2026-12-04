@@ -217,6 +217,19 @@ const (
 	// Design: https://github.com/cert-manager/cert-manager/blob/master/design/20261007.mldsa-private-keys.md
 	// Github Issue: https://github.com/cert-manager/cert-manager/issues/8929
 	MLDSAPrivateKeys featuregate.Feature = "MLDSAPrivateKeys"
+
+	// Owner: N/A
+	// Alpha: v1.22
+	//
+	// SCTValidation enables Signed Certificate Timestamp (RFC 6962) collection
+	// and batch verification in the certificates-issuing controller. Before a
+	// certificate is promoted to Ready, its embedded SCT list is validated for
+	// count, trusted log identity and signatures; a certificate that fails the
+	// configured policy is explicitly rejected with reason
+	// `SCTValidationFailed` instead of being issued and later flagged
+	// non-compliant by browsers. Every validation produces a traceable
+	// Certificate -> SCT list -> per-SCT result record.
+	SCTValidation featuregate.Feature = "SCTValidation"
 )
 
 func init() {
@@ -245,6 +258,7 @@ var defaultCertManagerFeatureGates = map[featuregate.Feature]featuregate.Feature
 	ACMEHTTP01IngressPathTypeExact:                   {Default: true, PreRelease: featuregate.Beta},
 	ACMEUseARI:                                       {Default: false, PreRelease: featuregate.Alpha},
 	MLDSAPrivateKeys:                                 {Default: false, PreRelease: featuregate.Alpha},
+	SCTValidation:                                    {Default: false, PreRelease: featuregate.Alpha},
 
 	// NB: Deprecated + removed feature gates are kept here.
 	// `featuregate.Deprecated` exists, but will cause the featuregate library

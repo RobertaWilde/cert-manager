@@ -49,6 +49,7 @@ import (
 	utilkube "github.com/cert-manager/cert-manager/pkg/util/kube"
 	utilpki "github.com/cert-manager/cert-manager/pkg/util/pki"
 	"github.com/cert-manager/cert-manager/pkg/util/predicate"
+	"github.com/cert-manager/cert-manager/pkg/util/sct"
 )
 
 const (
@@ -87,6 +88,13 @@ type controller struct {
 
 	// localTemporarySigner signs a certificate that is stored temporarily
 	localTemporarySigner localTemporarySignerFn
+
+	// sctGate, when non-nil, collects and verifies the SCT list of the
+	// issued certificate before it is stored in the Secret and the
+	// Certificate is marked Ready. A non-compliant record explicitly rejects
+	// the issuance. Nil (the default when the SCTValidation feature gate is
+	// disabled) preserves the historical flow.
+	sctGate sctComplianceGate
 }
 
 func NewController(
@@ -171,6 +179,7 @@ func NewController(
 		),
 		fieldManager:         ctx.FieldManager,
 		localTemporarySigner: utilpki.GenerateLocallySignedTemporaryCertificate,
+		sctGate:              newConfiguredSCTGate(),
 	}, queue, mustSync, nil
 }
 
@@ -412,6 +421,38 @@ func (c *controller) ProcessItem(ctx context.Context, key types.NamespacedName) 
 				Reason:  "InvalidCertificate",
 				Message: fmt.Sprintf("Issuer returned an already expired certificate (notAfter: %s). This usually indicates an expired CA certificate in the issuer.", x509Cert.NotAfter.Format(time.RFC3339)),
 			})
+		}
+
+		// SCT compliance gate: collect and batch-verify the Signed
+		// Certificate Timestamps embedded in the issued certificate (count,
+		// trusted logs and signatures) before promoting it to the Secret and
+		// marking the Certificate Ready. A non-compliant record explicitly
+		// rejects this issuance through the same retry/backoff path as
+		// other failures. When the gate is not configured (feature gate
+		// disabled or test override absent) this is a no-op and the existing
+		// flow is unchanged.
+		if c.sctGate != nil {
+			record, gateErr := c.sctGate.Evaluate(ctx, sct.CertificateRef{
+				Namespace: crt.Namespace,
+				Name:      crt.Name,
+				UID:       string(crt.UID),
+				Revision:  nextRevision,
+			}, req.Status.Certificate)
+			if gateErr != nil {
+				return fmt.Errorf("failed to evaluate SCT compliance for certificate %s/%s: %w", crt.Namespace, crt.Name, gateErr)
+			}
+			if record == nil {
+				return fmt.Errorf("SCT compliance gate returned no record for certificate %s/%s", crt.Namespace, crt.Name)
+			}
+			if !record.Compliant {
+				return c.rejectSCTCompliance(ctx, log, crt, record)
+			}
+			log.V(logf.DebugLevel).Info("SCT compliance check passed",
+				"recordID", record.RecordID,
+				"validSCTs", record.Summary.Valid,
+				"distinctValidLogs", record.Summary.DistinctValidLogs,
+				"requiredSCTs", record.Summary.RequiredValidSCTs,
+			)
 		}
 
 		return c.issueCertificate(ctx, nextRevision, crt, req, pk)
